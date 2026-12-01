@@ -216,8 +216,6 @@ function renderModel() {
   drawScatter();
   drawCalibration();
   drawCatChart();
-  $('cat-effects').innerHTML = '<thead><tr><th>Category</th><th class="num">Live peers</th><th class="num">Effect ×</th></tr></thead><tbody>' +
-    D.value_fit.category_effects.map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${(10 ** c.effect).toFixed(2)}×</td></tr>`).join('') + '</tbody>';
   const a = D.farm_assumptions;
   $('farm-math').textContent = `Farm arithmetic: payout = EV × capital/TVL (a ${Math.round(a.community_share * 100)}% community allocation shared by farmers holding ~${Math.round(a.farmer_tvl_share * 100)}% of TVL), minus gas and capital at ${Math.round(a.capital_cost_rate * 100)}%/yr over the holding window, over ${a.plan_hours} hours. “Farm now” nets at least $1/hour; “cheap option” loses under $2/hour in expectation but pays many times its cost if the token launches; “skip” loses more.`;
 }
@@ -344,6 +342,7 @@ function fillSelects() {
 
 function applyHash() {
   const h = new URLSearchParams(location.hash.slice(1));
+  if (h.get('zoom')) document.documentElement.style.zoom = String(Math.min(100, Math.max(40, Number(h.get('zoom')))) / 100);
   if (h.get('tab')) setTab(h.get('tab'));
   if (h.get('filter')) {
     const f = h.get('filter');
