@@ -4,15 +4,15 @@
 [![rank](https://make.fun/badge/token-radar-01/museweilejing923/token-launch-radar/rank.svg)](https://make.fun/bounty/token-radar-01/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/museweilejing923/token-launch-radar/reward.svg)](https://make.fun/bounty/token-radar-01?utm_source=github&utm_medium=readme&utm_campaign=token-radar-01)
 
-Token Launch Radar (model radar-3): which pre-token protocol is worth farming next, and what is the farm worth per hour? Every number is fitted from the sealed snapshot's own 758 protocols at run time. The board ranks 220 farmable pre-token protocols by expected value — the full 40-protocol watchlist plus 180 early finds below the $50M floor — and accounts for all 758 protocols in three lanes.
+Token Launch Radar v3 (model radar-3.1): every term fitted and held-out tested, EV = fitted value × launch odds, 758 protocols in three lanes, costed farm verdicts. Which pre-token protocol is worth farming next, and what is the farm worth per hour? Every number is fitted from the sealed snapshot's own 758 protocols at run time, and every candidate term is kept or rejected on held-out data — the dashboard's cover prints the validation summary, and its model view shows the term verdicts, the fitted-vs-actual scatter, the odds model's held-out calibration, and the category effects. The board ranks 220 farmable pre-token protocols by expected value — the full 40-protocol watchlist plus 180 early finds below the $50M floor — and accounts for all 758 protocols in three lanes. Each protocol's detail view places it against its nearest live peers and gives a 10-step dated farm plan priced in gas, slippage and capital cost.
 
 ## How the numbers are made
 
 **EV = fitted launch value × 12-month launch odds.**
 
 - **Fitted launch value** — a Huber-robust regression of log₁₀(market cap) on log₁₀(TVL) plus a shrunk category effect, fitted on the 128 protocols whose token already trades with a positive market cap. Terms join by forward selection against two held-out tests (repeated 5-fold by slug hash; category-stratified 10-fold), with an older→newer split reported as a stress test. Age-band and growth-band terms were tested and rejected as value terms; a pure-noise control was rejected too. The dashboard's model view prints every verdict.
-- **Launch odds** — a logistic regression of "a token is recorded" on log TVL, log age, 7-day growth and the category's live share, over all 758 protocols (held-out AUC 0.72). A pre-token protocol's 12-month odds are its fitted age hazard, so odds fall the longer a protocol has run with no token.
-- **Farm verdicts** — each protocol gets a 10-step dated farm plan with costs and times, and a verdict priced at its plan capital: payout = EV × capital/TVL (a 10% community allocation shared by farmers holding ~10% of TVL), minus gas and 5%/yr capital cost, over 3 hours. Farm now, farm as a cheap option, or skip.
+- **Launch odds** — a logistic regression of "a token is recorded" on log TVL, log age, 7-day growth and the category's live share, over all 758 protocols (held-out AUC 0.72). Its held-out calibration — out-of-fold fitted probabilities in 8 equal-count bins, fitted mean against the recorded share — is charted in the model view. A pre-token protocol's 12-month odds are its fitted age hazard, so odds fall the longer a protocol has run with no token.
+- **Farm verdicts** — each protocol gets a 10-step dated farm plan with costs and times, written from its own record (its main chain, its 7-day TVL trend for entry timing, its watchlist status) with gas, slippage and opportunity cost split out, and a verdict priced at its plan capital: payout = EV × capital/TVL (a 10% community allocation shared by farmers holding ~10% of TVL), minus gas and 5%/yr capital cost, over 3 hours. Farm now, farm as a cheap option, or skip.
 - **Lanes** — 220 farmable pre-token protocols ranked by EV; 122 set aside (wrapped, staked and versioned forms, bridges and exchanges — the token would belong to something that already trades); 416 already trade, shown at the market's own value and never mixed into the ranking.
 
 “Pre-token” means the snapshot's record carries no market cap, no CoinGecko id and no symbol — not proof the protocol has no token. Fitted values, odds and EVs are this entry's own estimates, never a prediction of whether or when a token launches. The snapshot carries ten fields per protocol (no revenue, no users), so the fit prices from size, category, growth and age alone, and says so.
@@ -28,10 +28,10 @@ mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input <snapshot.json>
 ## Layout
 
 - `main.ts` — the entrypoint
-- `lib/radar.ts` — the radar-3 model: fitted value, launch odds, EV ranking, farm plans and verdicts
+- `lib/radar.ts` — the radar-3.1 model: fitted value, launch odds with held-out calibration, EV ranking, farm plans and verdicts
 - `vendor/makefun-board.ts` — make.fun's dossier library, copied from the kit
 - `dashboard/` — the static page (index.html, app.css, app.js), no network, no framework
-- `screenshots/` — the board, a protocol's detail view, a filtered view, and the model & validation view
+- `screenshots/` — the board, a protocol's detail view, the model & validation view, and a filtered view
 
 ---
 

@@ -1,4 +1,4 @@
-// Token Radar, model radar-3: which pre-token protocol is worth farming next, and
+// Token Radar, model radar-3.1: which pre-token protocol is worth farming next, and
 // what is the farm worth per hour? Every number is fitted from the sealed snapshot's
 // own 758 protocols at run time; nothing is hand-set and no name is special-cased.
 //
@@ -23,7 +23,9 @@
 //      live share. For a protocol that still records no token, the 12-month launch
 //      odds are the fitted age hazard: the rate at which peers of the same age cross
 //      from no-token to token, so the odds fall the longer a protocol has run with
-//      no token. The odds model is scored by AUC on the same two held-out tests.
+//      no token. The odds model is scored by AUC on the same two held-out tests,
+//      and its held-out calibration (out-of-fold probabilities in 8 equal-count
+//      bins, fitted mean against the recorded share) is printed beside the AUC.
 //
 //   3. Expected value and the farm verdict. EV = fitted value x 12-month odds, and
 //      the board ranks by EV. A farm plan's expected payout is
@@ -67,7 +69,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3';
+export const MODEL_VERSION = 'radar-3.1';
 
 /** The lane a protocol sits in: ranked board, set aside, or already trades. */
 export type Lane = 'board' | 'aside' | 'trades';
@@ -139,6 +141,8 @@ export interface RadarRow {
   value_note: string;
   farm_steps: string[];
   comparables: Comparable[];
+  /** Same-category live peers (nearest in log TVL, up to 14) for the detail mini-scatter. */
+  peer_points: Array<{ slug: string; tvl_usd: number; mcap_usd: number }>;
 }
 
 /** A protocol set aside: records no token, but its token would belong to a traded parent. */
@@ -206,6 +210,13 @@ export interface RadarData {
     weights: { intercept: number; log_tvl: number; log_age: number; growth: number; category_share: number };
     fold_auc: number;
     temporal_auc: number;
+    /**
+     * Held-out calibration of the odds model: every protocol's out-of-fold fitted
+     * probability (5-fold by slug hash, the fold's model never saw it), sorted and
+     * split into 8 equal-count bins. pred is the bin's mean fitted probability,
+     * actual the share that record a token. A calibrated model tracks the diagonal.
+     */
+    calibration: Array<{ lo: number; hi: number; n: number; pred: number; actual: number }>;
     terms: Array<{
       term: string;
       label: string;
@@ -662,14 +673,53 @@ function oddsAuc(w: number[], test: SnapshotProtocol[], asOf: string, shares: { 
   return wins / Math.max(1, pos.length * neg.length);
 }
 
+/** The odds model's fitted probability that a protocol records a token. */
+function oddsProb(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }): number {
+  const z = oddsFeatures(p, asOf, shares).reduce((s, v, i) => s + v * w[i]!, 0);
+  return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+}
+
+/**
+ * Held-out calibration bins for the odds model. Each protocol is scored by the
+ * 5-fold model that never trained on it (folds by slug hash, the same split as
+ * test A); the out-of-fold probabilities are sorted and cut into 8 equal-count
+ * bins, and each bin reports its mean fitted probability against the share of
+ * its protocols that actually record a token.
+ */
+function oddsCalibration(all: SnapshotProtocol[], asOf: string): Array<{ lo: number; hi: number; n: number; pred: number; actual: number }> {
+  const folds: SnapshotProtocol[][] = [[], [], [], [], []];
+  for (const p of all) folds[slugHash(p.slug) % 5]!.push(p);
+  const scored: Array<{ prob: number; y: number }> = [];
+  for (let i = 0; i < 5; i++) {
+    const train = folds.filter((_, j) => j !== i).flat();
+    const trainShares = categoryShares(train);
+    const w = fitOdds(train, asOf, trainShares);
+    for (const p of folds[i]!) scored.push({ prob: oddsProb(w, p, asOf, trainShares), y: isPreToken(p) ? 0 : 1 });
+  }
+  scored.sort((a, b) => a.prob - b.prob);
+  const bins: Array<{ lo: number; hi: number; n: number; pred: number; actual: number }> = [];
+  const per = Math.floor(scored.length / 8);
+  for (let b = 0; b < 8; b++) {
+    const slice = scored.slice(b * per, b === 7 ? scored.length : (b + 1) * per);
+    if (slice.length === 0) continue;
+    bins.push({
+      lo: round4(slice[0]!.prob),
+      hi: round4(slice[slice.length - 1]!.prob),
+      n: slice.length,
+      pred: round4(slice.reduce((s, v) => s + v.prob, 0) / slice.length),
+      actual: round4(slice.reduce((s, v) => s + v.y, 0) / slice.length),
+    });
+  }
+  return bins;
+}
+
 /**
  * The 12-month launch odds of a pre-token protocol: the fitted age hazard.
  * F is the fitted share of peers that record a token; the hazard is the rate at
  * which peers of this age cross over, so the odds fall as the no-token run lengthens.
  */
 function launchOdds12(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }): number {
-  const z = oddsFeatures(p, asOf, shares).reduce((s, v, i) => s + v * w[i]!, 0);
-  const f = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
+  const f = oddsProb(w, p, asOf, shares);
   const age = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE_DAYS;
   const hazardPerDay = (f * (1 - f) * Math.max(0, w[2]!)) / ((age + 30) * Math.LN10);
   return Math.min(0.85, Math.max(0.01, 1 - Math.exp(-hazardPerDay * 365)));
@@ -825,6 +875,7 @@ export function farmSteps(
   p: SnapshotProtocol,
   asOf: string,
   verdict: { capital: number; evPayout: number; conditionalPayout: number; cost: number; netPerHour: number; verdict: string },
+  watchlist = false,
 ): FarmStep[] {
   const chain = chainOf(p);
   const capital = verdict.capital;
@@ -832,52 +883,82 @@ export function farmSteps(
   const hold = holdDaysFor(age);
   const [first, second] = actionsFor(p, capital, chain);
   const gas = capital >= 500 ? 12 : capital >= 250 ? 8 : 5;
+  // Costs are split three ways everywhere: gas, a slippage budget for entering
+  // and leaving (0.4% of the capital moved), and the opportunity cost of the
+  // capital at 5%/yr over the holding window.
+  const slip = Math.max(1, Math.round(capital * 0.004 * 100) / 100);
+  const oppCost = capital * CAPITAL_COST_RATE * (hold / 365);
+  const capCost = Math.max(0, verdict.cost - gas);
+  const chainNote =
+    p.chains.length > 1
+      ? `${chain} is the first chain ${p.name} lists (it also runs on ${p.chains.slice(1, 3).join(' and ')}); farm there first`
+      : `${chain} is the only chain ${p.name} lists, so every step stays on ${chain}`;
+  const g = p.change_7d;
+  const timing =
+    g === null
+      ? `its 7-day TVL change is unreported, so enter in one go and recheck the trend at day 7`
+      : g > 2
+        ? `TVL rose ${g.toFixed(1)}% in 7 days, so enter this week while activity is rising`
+        : g < -2
+          ? `TVL fell ${Math.abs(g).toFixed(1)}% in 7 days, so split the entry into two tranches a week apart`
+          : `TVL is roughly flat over 7 days (${g > 0 ? '+' : ''}${g.toFixed(1)}%), so enter in one go this week`;
+  const listNote = watchlist
+    ? `${p.name} is on the house watchlist, so keep the farm log especially complete: watchlist farms are the ones a snapshot is most likely to check`
+    : `${p.name} is an early find, not on the house watchlist, so treat this as a cheap option and never size it above the plan capital`;
   const steps: FarmStep[] = [];
   const add = (text: string, cost: string, time: string): void => {
     steps.push({ text, cost, time });
   };
   add(
-    `Day 0 (${datePlus(asOf, 1)}): use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.`,
-    'under $3 of gas for the first transaction',
+    `Day 0 (${datePlus(asOf, 1)}): use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline. ${listNote}.`,
+    'under $3 of gas for the first transaction; no slippage; no capital committed yet',
     '5 minutes',
   );
-  add(`Day 0: ${first}`, `$${capital} of capital and about $${gas} of gas`, '15 minutes to set up');
-  add(`Day 7 (${datePlus(asOf, 8)}): ${second}`, `about $${gas} of gas, on top of the $${capital} already in`, '10 minutes');
   add(
-    `Days 14, 21 and 28: make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.`,
-    'about $2 of gas a week',
+    `Day 0: ${first} Entry timing: ${timing}; ${chainNote}.`,
+    `$${capital} of capital; about $${gas} of gas on ${chain}; slippage budget about $${slip.toFixed(2)}; opportunity cost about $${oppCost.toFixed(2)} over the ${hold}-day hold at 5%/yr`,
+    '15 minutes to set up',
+  );
+  add(
+    `Day 7 (${datePlus(asOf, 8)}): ${second}`,
+    `about $${gas} of gas on ${chain}; slippage budget about $${(slip / 4).toFixed(2)} on the smaller move; the $${capital} stays committed`,
+    '10 minutes',
+  );
+  add(
+    `Days 14, 21 and 28: make one qualifying action each week on ${chain}, such as a deposit, a borrow, a swap or a vote, from the same wallet.`,
+    'about $2 of gas a week; keep each move small so slippage stays under $0.50 a week',
     '10 minutes a week',
   );
   add(
     `Weekly: open ${p.name}'s own points or rewards page and finish any quest it lists; only ever use the link the protocol itself publishes.`,
-    'no fee to check',
+    'no fee to check; no capital moved',
     '10 minutes a week',
   );
   add(
     p.chains.length > 1
       ? `Day 21: repeat the first action on a second chain ${p.name} runs on (${p.chains[1]}), with $25, so the wallet is not single-chain.`
-      : `Day 21: top the position up by $25 so the wallet shows a rising balance, not a one-off deposit.`,
-    '$25 of capital and about $3 of gas',
+      : `Day 21: top the position up by $25 on ${chain} so the wallet shows a rising balance, not a one-off deposit.`,
+    '$25 of capital; about $3 of gas; slippage budget about $0.10; opportunity cost about $0.10 for the rest of the hold',
     '10 minutes',
   );
   add(
     `Hold the position for at least ${hold} days (until ${datePlus(asOf, hold + 1)}) so the activity is counted in more than one snapshot.`,
-    `the $${capital} stays in the position`,
+    `the $${capital} stays in the position; opportunity cost about $${oppCost.toFixed(2)} at 5%/yr; no gas while holding`,
     `${hold} days`,
   );
   add(
     `Day ${hold}: write the wallet, the dates and every transaction in a farm log, and check the position still qualifies.`,
-    'no fee',
+    'no fee; no capital moved',
     '10 minutes',
   );
   add(
-    `Verdict at this size: ${verdict.verdict}. Expected payout $${verdict.evPayout.toFixed(2)} against $${verdict.cost.toFixed(2)} of gas and capital cost, $${verdict.netPerHour.toFixed(2)} per hour over ${PLAN_HOURS} hours; if the token launches at the fitted value the same position pays about $${verdict.conditionalPayout.toFixed(2)}.`,
+    `Verdict at this size: ${verdict.verdict}. Expected payout $${verdict.evPayout.toFixed(2)} against $${verdict.cost.toFixed(2)} of cost (about $${gas} gas plus $${capCost.toFixed(2)} of capital cost; slippage budgeted separately at about $${slip.toFixed(2)}), $${verdict.netPerHour.toFixed(2)} per hour over ${PLAN_HOURS} hours; if the token launches at the fitted value the same position pays about $${verdict.conditionalPayout.toFixed(2)}.`,
     'no fee to decide',
     '5 minutes',
   );
   add(
     `If a token launches, claim only from the protocol's own page, never pay anyone to claim for you, and keep the farm log with the claim.`,
-    'no fee to claim',
+    'no fee to claim; budget about $3 of gas to move the claimed tokens',
     '10 minutes',
   );
   return steps;
@@ -1032,7 +1113,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   scored.sort((a, b) => b.ev - a.ev || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
 
   const board: BoardRow[] = scored.map((s, i) => {
-    const steps = farmSteps(s.p, asOf, s.verdict).map(stepText);
+    const steps = farmSteps(s.p, asOf, s.verdict, watchlist.has(s.p.slug)).map(stepText);
     const note =
       `fitted 10^(${round4(valueFit.beta[0]!)} + ${betaOf('logTvl')} x log10($${s.p.tvl_usd.toLocaleString('en-US')}) + ${(s.termShares.category ?? 0).toFixed(2)} category) = $${Math.round(s.fitted).toLocaleString('en-US')}; ` +
       `x ${(s.odds * 100).toFixed(1)}% 12-month odds = EV $${Math.round(s.ev).toLocaleString('en-US')}`;
@@ -1090,6 +1171,11 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     value_note: board[i]!.value_note,
     farm_steps: board[i]!.farm_steps,
     comparables: comparablesFor(valueFit, s.p, live, asOf),
+    peer_points: live
+      .filter((q) => q.category === s.p.category)
+      .sort((a, b) => Math.abs(Math.log10(a.tvl_usd) - Math.log10(Math.max(1, s.p.tvl_usd))) - Math.abs(Math.log10(b.tvl_usd) - Math.log10(Math.max(1, s.p.tvl_usd))))
+      .slice(0, 14)
+      .map((q) => ({ slug: q.slug, tvl_usd: q.tvl_usd, mcap_usd: q.mcap_usd! })),
   }));
 
   const aside: AsideRow[] = snapshot.protocols
@@ -1151,6 +1237,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       weights: { intercept: round4(oddsW[0]!), log_tvl: round4(oddsW[1]!), log_age: round4(oddsW[2]!), growth: round4(oddsW[3]!), category_share: round4(oddsW[4]!) },
       fold_auc: round4(median(foldAucs)),
       temporal_auc: round4(temporalAuc),
+      calibration: oddsCalibration(snapshot.protocols, asOf),
       terms: oddsVerdicts,
     },
     farm_assumptions: { community_share: COMMUNITY_SHARE, farmer_tvl_share: FARMER_TVL_SHARE, capital_cost_rate: CAPITAL_COST_RATE, plan_hours: PLAN_HOURS },

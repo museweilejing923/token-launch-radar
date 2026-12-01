@@ -19,6 +19,7 @@
 </header>
 
 <section class="kpis" id="kpis" aria-label="Board summary"></section>
+<section class="validation" id="validation" aria-label="Validation at a glance"></section>
 <section class="integrity" id="integrity" aria-label="Integrity checks"></section>
 
 <nav class="tabs" aria-label="Views">
@@ -118,7 +119,13 @@
       <p class="sub" id="scatter-note"></p>
     </div>
     <div class="card">
+      <h2>Odds calibration — held-out</h2>
+      <div id="calibration"></div>
+      <p class="sub" id="calibration-note"></p>
+    </div>
+    <div class="card wide">
       <h2>Category effects &amp; farm arithmetic</h2>
+      <div id="cat-chart"></div>
       <table class="mini" id="cat-effects"></table>
       <p class="sub" id="farm-math"></p>
     </div>

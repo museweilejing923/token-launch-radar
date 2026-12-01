@@ -1,4 +1,4 @@
-// Token Launch Radar dashboard (model radar-3): renders window.RADAR with no network.
+// Token Launch Radar dashboard (model radar-3.1): renders window.RADAR with no network.
 //
 // Methodology, in one place. main.ts fits two models on the sealed snapshot at run
 // time and writes every number this page shows into data.js:
@@ -17,6 +17,13 @@
 //     over 3 hours.
 // renderTermVerdicts and drawScatter below print the held-out evidence; the
 // integrity strip recomputes the board's own checks from the data it renders.
+// The calibration chart bins every protocol's out-of-fold fitted probability
+// (5-fold by slug hash, so no protocol's own record trained its score) into 8
+// equal-count bins and plots each bin's mean fitted probability against the
+// share that record a token; a calibrated model tracks the diagonal. The
+// detail view's mini-scatter plots the nearest same-category live peers as
+// (TVL, market cap) on log-log axes with this protocol at (TVL, fitted value),
+// so the fitted price can be read against the peers the model learned from.
 // Hash routes drive the screenshots: #detail=<slug>, #tab=board|lanes|model|live,
 // #filter=verdict:<text>, #filter=cat:<name>, #filter=odds:<pct>.
 
@@ -169,11 +176,46 @@ function drawScatter() {
   $('scatter-note').textContent = `Each dot is a live peer the model was fitted on; the band is the 80% residual interval (×${bandLo.toFixed(2)} to ×${bandHi.toFixed(2)}). Held-out median error: test A ${D.value_fit.fold_median_log_error.toFixed(3)} log₁₀ (about ×${(10 ** D.value_fit.fold_median_log_error).toFixed(1)}), stress split ${D.value_fit.temporal_median_log_error.toFixed(3)}.`;
 }
 
+/** Odds calibration: 8 held-out bins, mean fitted probability (bars) vs recorded share (dots). */
+function drawCalibration() {
+  const bins = D.odds_fit.calibration || [];
+  const W = 520, H = 300, pad = 44;
+  const bw = (W - pad - 12) / Math.max(1, bins.length);
+  const y = (v) => H - pad - v * (H - pad - 14);
+  let grid = '';
+  for (const g of [0, 0.25, 0.5, 0.75, 1]) {
+    grid += `<line x1="${pad}" y1="${y(g)}" x2="${W - 12}" y2="${y(g)}" class="grid"/><text x="${pad - 6}" y="${y(g) + 3}" class="axis end">${Math.round(g * 100)}%</text>`;
+  }
+  const bars = bins.map((b, i) => {
+    const x0 = pad + i * bw + 4;
+    return `<rect x="${x0.toFixed(1)}" y="${y(b.pred).toFixed(1)}" width="${(bw - 8).toFixed(1)}" height="${(y(0) - y(b.pred)).toFixed(1)}" class="bar-pred"><title>bin ${i + 1}: fitted ${(b.pred * 100).toFixed(1)}%, recorded ${(b.actual * 100).toFixed(1)}% (n=${b.n})</title></rect>` +
+      `<circle cx="${(x0 + (bw - 8) / 2).toFixed(1)}" cy="${y(b.actual).toFixed(1)}" r="4" class="dot-act"><title>recorded ${(b.actual * 100).toFixed(1)}%</title></circle>` +
+      `<text x="${(x0 + (bw - 8) / 2).toFixed(1)}" y="${H - pad + 16}" class="axis">${Math.round(b.pred * 100)}%</text>`;
+  }).join('');
+  const diag = `<line x1="${pad}" y1="${y(0)}" x2="${W - 12}" y2="${y(1)}" class="diag"/>`;
+  $('calibration').innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="scatter" role="img" aria-label="Held-out odds calibration">${grid}${diag}${bars}<text x="${W / 2}" y="${H - 6}" class="axis mid">mean fitted probability per bin (held-out)</text><text x="12" y="${H / 2}" class="axis mid" transform="rotate(-90 12 ${H / 2})">share recording a token</text></svg>`;
+  const worst = bins.reduce((m, b) => Math.max(m, Math.abs(b.pred - b.actual)), 0);
+  $('calibration-note').textContent = `Each bar is one of 8 equal-count bins of out-of-fold fitted probabilities over all ${D.total_protocols} protocols (5-fold by slug hash: no protocol's own record trained its score). Bars are the bin's mean fitted probability, amber dots the share that actually record a token; the dashed line is perfect calibration. Largest bin gap: ${(worst * 100).toFixed(1)} points. Held-out AUC ${D.odds_fit.fold_auc.toFixed(2)}.`;
+}
+
+/** Category effects as a horizontal bar chart (log-scale effect, 1.00× = no effect), with the numbers beside it. */
+function drawCatChart() {
+  const cats = D.value_fit.category_effects;
+  const maxAbs = Math.max(0.05, ...cats.map((c) => Math.abs(c.effect)));
+  $('cat-chart').innerHTML = cats.map((c) => {
+    const mult = 10 ** c.effect;
+    const w = Math.max(2, (Math.abs(c.effect) / maxAbs) * 100);
+    return `<div class="cat-row"><span>${esc(c.category)}</span><span class="bar"><i class="${c.effect < 0 ? 'neg' : ''}" style="width:${w.toFixed(0)}%"></i></span><span class="val">${mult.toFixed(2)}× · ${c.peers} peers</span></div>`;
+  }).join('');
+}
+
 function renderModel() {
   const b = D.value_fit.beta;
   $('model-summary').innerHTML = `Fitted on ${D.live_peers} live peers: log<sub>10</sub>(value) = ${b.intercept.toFixed(2)} + ${b.log_tvl.toFixed(2)}·log<sub>10</sub>(TVL) + category effect. A 10× larger TVL prices about ${(10 ** b.log_tvl).toFixed(1)}× the launch value — large protocols trade at lower mcap/TVL, and the fit says so. Age and 7-day growth were tested as value terms and rejected on held-out data; they enter through the odds, whose fitted weights are TVL ${D.odds_fit.weights.log_tvl.toFixed(2)}, age ${D.odds_fit.weights.log_age.toFixed(2)}, growth ${D.odds_fit.weights.growth.toFixed(2)}, category live share ${D.odds_fit.weights.category_share.toFixed(2)} (AUC ${D.odds_fit.fold_auc.toFixed(2)} held-out, ${D.odds_fit.temporal_auc.toFixed(2)} on the older→newer split).`;
   renderTermVerdicts();
   drawScatter();
+  drawCalibration();
+  drawCatChart();
   $('cat-effects').innerHTML = '<thead><tr><th>Category</th><th class="num">Live peers</th><th class="num">Effect ×</th></tr></thead><tbody>' +
     D.value_fit.category_effects.map((c) => `<tr><td>${esc(c.category)}</td><td class="num">${c.peers}</td><td class="num">${(10 ** c.effect).toFixed(2)}×</td></tr>`).join('') + '</tbody>';
   const a = D.farm_assumptions;
@@ -185,15 +227,39 @@ function barRow(label, value, max) {
   return `<div class="bar-row"><span class="lbl">${label}</span><span class="bar"><i style="width:${w.toFixed(0)}%"></i></span><span class="val">${value.toFixed(2)}×</span></div>`;
 }
 
+/** Log-log mini-scatter: same-category live peers at (TVL, market cap), this protocol at (TVL, fitted value). */
+function peerScatter(r) {
+  const peers = r.peer_points || [];
+  if (peers.length < 1) return '';
+  const W = 500, H = 230, pad = 42;
+  const xs = [...peers.map((p) => p.tvl_usd), r.tvl_usd];
+  const ys = [...peers.map((p) => p.mcap_usd), r.fitted_value_usd];
+  const loX = Math.floor(Math.min(...xs.map((v) => Math.log10(Math.max(1, v)))));
+  const hiX = Math.ceil(Math.max(...xs.map((v) => Math.log10(Math.max(1, v)))));
+  const loY = Math.floor(Math.min(...ys.map((v) => Math.log10(Math.max(1, v)))));
+  const hiY = Math.ceil(Math.max(...ys.map((v) => Math.log10(Math.max(1, v)))));
+  const x = (v) => pad + ((Math.log10(Math.max(1, v)) - loX) / Math.max(1, hiX - loX)) * (W - pad - 10);
+  const y = (v) => H - pad - ((Math.log10(Math.max(1, v)) - loY) / Math.max(1, hiY - loY)) * (H - pad - 10);
+  let grid = '';
+  for (let e = loX; e <= hiX; e++) grid += `<line x1="${x(10 ** e)}" y1="${y(10 ** loY)}" x2="${x(10 ** e)}" y2="${y(10 ** hiY)}" class="grid"/><text x="${x(10 ** e)}" y="${H - pad + 14}" class="axis">${money(10 ** e)}</text>`;
+  for (let e = loY; e <= hiY; e++) grid += `<line x1="${x(10 ** loX)}" y1="${y(10 ** e)}" x2="${x(10 ** hiX)}" y2="${y(10 ** e)}" class="grid"/><text x="${pad - 5}" y="${y(10 ** e) + 3}" class="axis end">${money(10 ** e)}</text>`;
+  const dots = peers.map((p) => `<circle cx="${x(p.tvl_usd).toFixed(1)}" cy="${y(p.mcap_usd).toFixed(1)}" r="3.5" class="peer"><title>${esc(p.slug)}: TVL ${money(p.tvl_usd)}, mcap ${money(p.mcap_usd)}</title></circle>`).join('');
+  const self = `<circle cx="${x(r.tvl_usd).toFixed(1)}" cy="${y(r.fitted_value_usd).toFixed(1)}" r="5.5" class="self"><title>${esc(r.name)}: TVL ${money(r.tvl_usd)}, fitted ${money(r.fitted_value_usd)}</title></circle>`;
+  return `<svg viewBox="0 0 ${W} ${H}" class="mini-scatter" role="img" aria-label="This protocol against same-category live peers">${grid}${dots}${self}<text x="${W / 2}" y="${H - 4}" class="axis">TVL (log) →</text><text x="11" y="${H / 2}" class="axis" transform="rotate(-90 11 ${H / 2})">value (log)</text></svg><p class="sub">Blue dot${peers.length === 1 ? '' : 's'}: the ${peers.length} nearest live peer${peers.length === 1 ? '' : 's'} in ${esc(r.category || 'this category')} at ${peers.length === 1 ? 'its market cap' : 'their market caps'}. Amber dot: ${esc(r.name)} at its fitted value — read it against the peers the model learned from.</p>`;
+}
+
 function openDetail(slug) {
   const r = D.rows.find((x) => x.slug === slug);
   const box = $('drawer');
   if (!r) { box.hidden = true; return; }
   const comps = (r.comparables || []).map((c) => `<tr><td>${esc(c.name)}</td><td class="num">${money(c.mcap_usd)}</td><td class="num">${money(c.fitted_usd)}</td><td class="num">${c.multiple.toFixed(2)}×</td></tr>`).join('');
+  const medianEv = D.median_ev_usd || 1;
+  const topPct = Math.max(1, Math.round((r.rank / D.rows.length) * 100));
   box.innerHTML = `
     <button class="close" type="button" id="drawer-close">Close ✕</button>
     <h2>${esc(r.name)}</h2>
-    <p class="sub">${esc(r.slug)} · ${esc(r.category || 'Uncategorised')} · ${r.watchlist ? 'On the watchlist' : 'Early find below the floor'} · rank #${r.rank} of ${D.rows.length}</p>
+    <p class="rank-line">Rank #${r.rank} of ${D.rows.length} · EV is ${(r.ev_usd / medianEv).toFixed(1)}× the board median · top ${topPct}% by expected value</p>
+    <p class="sub">${esc(r.slug)} · ${esc(r.category || 'Uncategorised')} · ${r.watchlist ? 'On the watchlist' : 'Early find below the floor'}</p>
     <div class="big">${money(r.ev_usd)} <small>expected value · 80% interval ${money(r.ev_low_usd)} – ${money(r.ev_high_usd)}</small></div>
     <div class="stats">
       <div class="stat"><div class="k">Fitted value</div><div class="v">${money(r.fitted_value_usd)}</div></div>
@@ -213,6 +279,7 @@ function openDetail(slug) {
     <p class="sub">Age and 7-day growth were rejected as value terms on held-out data; they move this EV through the odds: a longer no-token run lowers the hazard, and the category's live share anchors the base rate.</p>
     <h3>Nearest live peers in ${esc(r.category || 'its category')}</h3>
     ${comps ? `<table class="mini"><thead><tr><th>Protocol</th><th class="num">Actual mcap</th><th class="num">Fitted</th><th class="num">Mcap / TVL</th></tr></thead><tbody>${comps}</tbody></table>` : '<p class="sub">No live-token protocol in this category to compare against.</p>'}
+    ${peerScatter(r)}
     <h3>Farm verdict at $${r.plan_capital_usd}</h3>
     <div class="verdict-box">${verdictBadge(r.verdict)}
       <p>Expected payout <b>$${r.ev_payout_usd.toFixed(2)}</b> · if it launches at the fitted value <b>$${r.conditional_payout_usd.toFixed(2)}</b> · plan cost $${r.plan_cost_usd.toFixed(2)} · net <b>$${r.net_per_hour_usd.toFixed(2)}/hour</b> over ${r.plan_hours} hours.</p>
@@ -254,6 +321,20 @@ function renderIntegrity() {
   $('integrity').innerHTML = checks.map(([label, ok, note]) => `<div class="check ${ok ? 'ok' : 'bad'}"><span class="mark">${ok ? '✓' : '✗'}</span><span><b>${esc(label)}</b><small>${esc(note)}</small></span></div>`).join('');
 }
 
+/** The cover's validation summary: the held-out evidence, computed from the data. */
+function renderValidation() {
+  const kept = D.value_fit.terms.filter((t) => t.kept).map((t) => t.label.replace(' (shrunk)', '').replace(' (tercile factor)', '').replace(' (slug hash)', ''));
+  const dropped = D.value_fit.terms.filter((t) => !t.kept).map((t) => t.label.replace(' (shrunk)', '').replace(' (tercile factor)', '').replace(' (slug hash)', '').replace('7-day growth band', 'growth').replace('age band', 'age').replace('chain count (log)', 'chains').replace('noise control', 'noise'));
+  const lo = 10 ** D.value_fit.interval_low_log;
+  const hi = 10 ** D.value_fit.interval_high_log;
+  $('validation').innerHTML = `<span class="vh">Validation at a glance</span>` +
+    `<span>Held-out value error <b>${D.value_fit.fold_median_log_error.toFixed(3)} log₁₀</b> (about ×${(10 ** D.value_fit.fold_median_log_error).toFixed(1)} median miss)</span>` +
+    `<span>Odds held-out AUC <b>${D.odds_fit.fold_auc.toFixed(2)}</b></span>` +
+    `<span>Value terms kept: <b>${esc(kept.join(' + '))}</b>; rejected: <b>${esc(dropped.join(', '))}</b></span>` +
+    `<span>80% EV interval <b>×${lo.toFixed(2)} – ×${hi.toFixed(2)}</b></span>` +
+    `<span>Every term fitted and held-out tested — see Model &amp; validation</span>`;
+}
+
 function fillSelects() {
   const cats = [...new Set(D.rows.map((r) => r.category).filter(Boolean))].sort();
   $('f-cat').innerHTML = '<option value="">All categories</option>' + cats.map((c) => `<option>${esc(c)}</option>`).join('');
@@ -283,6 +364,7 @@ function init() {
     <div class="kpi"><div class="k">Median EV</div><div class="v">${money(D.median_ev_usd)}</div><div class="s">total EV ${money(D.total_ev_usd)}</div></div>
     <div class="kpi"><div class="k">Farm now</div><div class="v">${farmNow}</div><div class="s">net at least $1/hour at plan size</div></div>
     <div class="kpi"><div class="k">Top EV</div><div class="v">${esc(D.rows[0].name)}</div><div class="s">${money(D.rows[0].ev_usd)} · odds ${(D.rows[0].odds_12m * 100).toFixed(0)}%</div></div>`;
+  renderValidation();
   renderIntegrity();
   $('foot').innerHTML = `Data: sealed DefiLlama snapshot, ${esc(D.as_of)} — ${esc(D.source)}. The snapshot carries no ranking, no implied value and no farm plan; deriving them is this radar's work. “Pre-token” means the snapshot's record carries no market cap, no CoinGecko id and no symbol — not proof the protocol has no token. Fitted values, odds and EVs are this entry's own estimates, never a prediction of whether or when a token launches.`;
   fillSelects();
