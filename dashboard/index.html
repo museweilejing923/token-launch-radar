@@ -1,4 +1,34 @@
 <!doctype html>
+<!--
+  METHOD (model radar-4) — every number on this page is fitted at run time from the
+  sealed snapshot's own 758 protocols; no name is special-cased and nothing is
+  hand-set. EV = fitted launch value x 12-month launch odds; the board ranks by EV.
+  1. Fitted value: Huber-robust log10(mcap) ~ log10(TVL) + shrunk category effect,
+     fitted on the 128 live peers (mcap > 0). Candidate terms (age band, growth
+     band, category, chain count, a noise control) join only if they improve the
+     combined held-out error (test A repeated 5-fold by slug hash + test B
+     category-stratified 10-fold) without worsening either test by > 0.01.
+  2. Launch odds: logistic P(a token is recorded) on log TVL, log age, 7-day
+     growth and the category live share over all 758 protocols; a pre-token
+     protocol's 12-month odds are its fitted age hazard. Interaction terms
+     (log TVL x log age, category share x log chains, log TVL x growth) are
+     tested against the base model and kept only if combined held-out AUC
+     (mean of test A and the older-to-newer stress split) improves by >= 0.005.
+  3. Validation shown: value term verdicts, fitted-vs-actual scatter, out-of-fold
+     residuals (each live peer predicted by the fold model that never saw it),
+     held-out odds calibration, and a sensitivity table (fitted-only top 5 vs
+     EV top 5) recomputed from the board rows in app.js.
+  4. Lanes: 220 farmable pre-token ranked by EV (40 watchlist + 180 early), 122
+     set aside (wrapped/staked/versioned forms, bridges, exchanges — the token
+     would belong to something that already trades), 416 already trade (shown at
+     market value, never ranked). Every protocol is accounted for exactly once.
+  5. Farm verdicts: payout = EV x capital/TVL (10% community allocation shared
+     by farmers holding ~10% of TVL), minus gas and 5%/yr capital cost over the
+     holding window, over 3 hours. Farm now >= $1/hour; cheap option >= -$2/hour;
+     else skip. The top-10 Farm-now portfolio panel sums the same rows.
+  "Pre-token" means the snapshot records no market cap, no CoinGecko id and no
+  symbol — never proof a protocol has no token. Estimates, not predictions.
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -9,7 +39,7 @@
 <body>
 <header class="top">
   <div class="brand">
-    <div class="logo" aria-hidden="true">◉</div>
+    <div class="logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1" fill="currentColor"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></div>
     <div>
       <h1>Token Launch Radar</h1>
       <p class="tag">Which pre-token protocol is worth farming next — fitted launch value × peer-record odds, ranked by expected value.</p>
@@ -30,6 +60,8 @@
 </nav>
 
 <section id="view-board" class="view">
+  <div class="board-summary" id="board-summary" aria-label="Lanes and verdict distribution"></div>
+  <div class="portfolio" id="portfolio" aria-label="Top 10 Farm now portfolio"></div>
   <div class="controls">
     <label class="search">Search
       <input id="q" type="search" placeholder="Protocol, category or chain…" autocomplete="off">
@@ -106,12 +138,13 @@
     <div class="card">
       <h2>Value terms — held-out verdicts</h2>
       <p class="sub">Median |log<sub>10</sub> error| on live peers the fit never saw. Test A: repeated 5-fold by slug hash. Test B: category-stratified 10-fold. Stress: older half → newer half. A term joins only if it improves the combined A+B error without worsening either test by more than 0.01.</p>
-      <table class="mini" id="value-terms"></table>
+      <table class="mini terms" id="value-terms"></table>
     </div>
     <div class="card">
       <h2>Odds terms — held-out AUC</h2>
-      <p class="sub">How often a traded protocol outscores a pre-token one, on the same two tests. Dropping a kept term lowers the combined AUC. Age and growth price the odds even though the value fit rejected them.</p>
-      <table class="mini" id="odds-terms"></table>
+      <p class="sub">How often a traded protocol outscores a pre-token one, on the same two tests. Dropping a kept term lowers the combined AUC. Interaction rows are tested against the base odds model and kept only if combined held-out AUC improves by at least 0.005.</p>
+      <table class="mini terms" id="odds-terms"></table>
+      <p class="sub" id="interaction-note"></p>
     </div>
     <div class="card">
       <h2>Fitted vs actual — the 128 live peers</h2>
@@ -119,9 +152,19 @@
       <p class="sub" id="scatter-note"></p>
     </div>
     <div class="card">
+      <h2>Out-of-fold residuals — priced vs market</h2>
+      <div id="residuals"></div>
+      <p class="sub" id="residuals-note"></p>
+    </div>
+    <div class="card">
       <h2>Odds calibration — held-out</h2>
       <div id="calibration"></div>
       <p class="sub" id="calibration-note"></p>
+    </div>
+    <div class="card">
+      <h2>Sensitivity — what the odds layer changes</h2>
+      <div id="sensitivity"></div>
+      <p class="sub" id="sensitivity-note"></p>
     </div>
     <div class="card wide">
       <h2>Category effects &amp; farm arithmetic</h2>
@@ -130,7 +173,7 @@
     </div>
     <div class="card wide">
       <h2>Assumptions and limits</h2>
-      <p>The snapshot carries ten fields per protocol — TVL, 7-day TVL change, category, chains, listing date and token record. There is no revenue, no user count and no points data, so the value fit prices from size and category alone, and the odds from the peers' launch record. The 80% interval on each EV comes from the live peers' residual spread (10th–90th percentile in log<sub>10</sub>). Odds are a peer-record hazard proxy, not a promise: a protocol can launch tomorrow or never. Farm payouts assume a 10% community allocation shared pro-rata by farmers holding about 10% of TVL, gas at the plan's tier, capital at 5%/yr over the holding window, and 3 hours of work per plan.</p>
+      <p>The snapshot carries ten fields per protocol — TVL, 7-day TVL change, category, chains, listing date and token record. There is no revenue, no user count and no points data, so the value fit prices from size and category alone, and the odds from the peers' launch record, with interaction terms admitted only on held-out AUC. The 80% interval on each EV comes from the live peers' residual spread (10th–90th percentile in log<sub>10</sub>); the out-of-fold residual chart above shows the same spread without in-sample optimism. Odds are a peer-record hazard proxy, not a promise: a protocol can launch tomorrow or never. Farm payouts assume a 10% community allocation shared pro-rata by farmers holding about 10% of TVL, gas at the plan's tier, capital at 5%/yr over the holding window, and 3 hours of work per plan.</p>
     </div>
   </div>
 </section>

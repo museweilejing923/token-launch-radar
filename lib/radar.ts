@@ -1,6 +1,18 @@
-// Token Radar, model radar-3.1: which pre-token protocol is worth farming next, and
+// Token Radar, model radar-4: which pre-token protocol is worth farming next, and
 // what is the farm worth per hour? Every number is fitted from the sealed snapshot's
 // own 758 protocols at run time; nothing is hand-set and no name is special-cased.
+//
+// radar-4 adds three pieces of held-out evidence on top of radar-3.1: (a) the value
+// model's out-of-fold residuals on the 128 live peers (each peer predicted by the
+// 5-fold model that never trained on it), charted as a histogram with the share of
+// peers priced within x2 and x3.2; (b) interaction terms in the odds model
+// (log TVL x log age, category share x log chains, log TVL x growth), tested one
+// at a time against the base odds model on the same held-out protocol and kept
+// only if the combined held-out AUC improves by at least 0.005; (c) dashboard
+// panels that recompute their numbers from the board rows in the browser (the
+// fitted-only vs EV top-5 sensitivity table, the top-10 farm portfolio, and each
+// detail view's fitted x odds = EV decomposition), so a reader can check them
+// against the rows beside them.
 //
 // The model has three fitted parts, each tested on data it did not see:
 //
@@ -69,7 +81,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-3.1';
+export const MODEL_VERSION = 'radar-4';
 
 /** The lane a protocol sits in: ranked board, set aside, or already trades. */
 export type Lane = 'board' | 'aside' | 'trades';
@@ -205,9 +217,37 @@ export interface RadarData {
     interval_high_log: number;
     terms: TermVerdict[];
     scatter: Array<{ slug: string; actual: number; fitted: number }>;
+    /**
+     * Out-of-fold residuals on the live peers: each peer's log10(actual) minus the
+     * fitted log10 value from the 5-fold (by slug hash) model that never trained
+     * on it. bins is a 0.25-wide histogram of those residuals; within_03 /
+     * within_05 are the shares priced within x2.0 / x3.2 out of fold.
+     */
+    residuals: {
+      n: number;
+      median: number;
+      median_abs: number;
+      within_03: number;
+      within_05: number;
+      q10: number;
+      q90: number;
+      bins: Array<{ lo: number; hi: number; n: number }>;
+    };
   };
   odds_fit: {
-    weights: { intercept: number; log_tvl: number; log_age: number; growth: number; category_share: number };
+    weights: { intercept: number; log_tvl: number; log_age: number; growth: number; category_share: number; tvl_age: number; cat_chains: number; tvl_growth: number };
+    /**
+     * Interaction terms tested against the base odds model on the held-out
+     * protocol (test A median 5-fold AUC and the older-to-newer stress AUC,
+     * combined as their mean). A term is kept only if adding it improves the
+     * combined AUC by at least 0.005; kept terms join the final model.
+     */
+    interactions: {
+      base_combined_auc: number;
+      final_combined_auc: number;
+      kept: string[];
+      tested: Array<{ term: string; label: string; kept: boolean; delta_combined: number }>;
+    };
     fold_auc: number;
     temporal_auc: number;
     /**
@@ -632,38 +672,78 @@ function categoryShares(all: SnapshotProtocol[]): { share: Map<string, number>; 
   return { share, global };
 }
 
-/** The odds model's feature row: intercept, log TVL, log age, growth, category live share. */
-function oddsFeatures(p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }): number[] {
+/** The odds model's candidate interaction terms, each a product of two base features. */
+const ODDS_INTERACTIONS = [
+  { term: 'tvlAge', label: 'log TVL × log age', uses: ['logTvl', 'logAge'] },
+  { term: 'catChains', label: 'category share × log chains', uses: ['categoryShare', 'logChains'] },
+  { term: 'tvlGrowth', label: 'log TVL × growth', uses: ['logTvl', 'growth'] },
+] as const;
+
+type OddsInteraction = (typeof ODDS_INTERACTIONS)[number]['term'];
+
+/** Which odds features a fit uses: the kept interactions, and base terms dropped for a verdict test. */
+interface OddsSpec {
+  interactions: OddsInteraction[];
+  drop: string[];
+}
+
+const BASE_ODDS: OddsSpec = { interactions: [], drop: [] };
+
+/**
+ * The odds model's feature row: intercept, log TVL, log age, growth and the
+ * category live share, then any kept interaction terms in candidate order.
+ * A dropped base term is zeroed, and so is every interaction built from it.
+ */
+function oddsFeatures(p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }, spec: OddsSpec = BASE_ODDS): number[] {
   const f = featuresOf(p, asOf);
-  return [1, f.logTvl - 7.5, f.logAge - 2.5, f.growth, shares.share.get(p.category ?? '(uncategorised)') ?? shares.global];
+  const share = shares.share.get(p.category ?? '(uncategorised)') ?? shares.global;
+  const base: Record<string, number> = {
+    intercept: 1,
+    logTvl: f.logTvl - 7.5,
+    logAge: f.logAge - 2.5,
+    growth: f.growth,
+    categoryShare: share,
+    logChains: f.logChains,
+  };
+  const row = [base.intercept!, base.logTvl!, base.logAge!, base.growth!, base.categoryShare!];
+  const names = ['intercept', 'logTvl', 'logAge', 'growth', 'categoryShare'];
+  for (const cand of ODDS_INTERACTIONS) {
+    if (!spec.interactions.includes(cand.term)) continue;
+    const value =
+      cand.term === 'tvlAge' ? base.logTvl! * base.logAge! : cand.term === 'catChains' ? (share - shares.global) * f.logChains : base.logTvl! * base.growth!;
+    row.push(value);
+    names.push(cand.term);
+  }
+  return row.map((v, i) => {
+    const name = names[i]!;
+    if (spec.drop.includes(name)) return 0;
+    const cand = ODDS_INTERACTIONS.find((c) => c.term === name);
+    return cand !== undefined && cand.uses.some((u) => spec.drop.includes(u)) ? 0 : v;
+  });
 }
 
 /** Logistic regression by 400 fixed gradient passes: deterministic, no clock, no randomness. */
-function fitOdds(train: SnapshotProtocol[], asOf: string, shares: { share: Map<string, number>; global: number }, dropIndex: number | null = null): number[] {
-  const x = train.map((p) => {
-    const row = oddsFeatures(p, asOf, shares);
-    if (dropIndex !== null) row[dropIndex] = 0;
-    return row;
-  });
+function fitOdds(train: SnapshotProtocol[], asOf: string, shares: { share: Map<string, number>; global: number }, spec: OddsSpec = BASE_ODDS): number[] {
+  const x = train.map((p) => oddsFeatures(p, asOf, shares, spec));
+  const dim = x[0]!.length;
   const y = train.map((p) => (isPreToken(p) ? 0 : 1));
-  const w = [0, 0, 0, 0, 0];
+  const w = new Array<number>(dim).fill(0);
   for (let iter = 0; iter < 400; iter++) {
-    const grad = [0, 0, 0, 0, 0];
+    const grad = new Array<number>(dim).fill(0);
     for (let k = 0; k < x.length; k++) {
       const z = x[k]!.reduce((s, v, i) => s + v * w[i]!, 0);
       const pr = 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
-      for (let i = 0; i < 5; i++) grad[i]! += (pr - y[k]!) * x[k]![i]!;
+      for (let i = 0; i < dim; i++) grad[i]! += (pr - y[k]!) * x[k]![i]!;
     }
-    for (let i = 0; i < 5; i++) w[i]! -= 0.3 * (grad[i]! / x.length + 0.01 * w[i]!);
+    for (let i = 0; i < dim; i++) w[i]! -= 0.3 * (grad[i]! / x.length + 0.01 * w[i]!);
   }
   return w;
 }
 
 /** The AUC of the odds model on a test set: how often a traded protocol outscores a pre-token one. */
-function oddsAuc(w: number[], test: SnapshotProtocol[], asOf: string, shares: { share: Map<string, number>; global: number }, dropIndex: number | null = null): number {
+function oddsAuc(w: number[], test: SnapshotProtocol[], asOf: string, shares: { share: Map<string, number>; global: number }, spec: OddsSpec = BASE_ODDS): number {
   const scored = test.map((p) => {
-    const row = oddsFeatures(p, asOf, shares);
-    if (dropIndex !== null) row[dropIndex] = 0;
+    const row = oddsFeatures(p, asOf, shares, spec);
     return { z: row.reduce((s, v, i) => s + v * w[i]!, 0), y: isPreToken(p) ? 0 : 1 };
   });
   const pos = scored.filter((s) => s.y === 1).map((s) => s.z);
@@ -674,8 +754,8 @@ function oddsAuc(w: number[], test: SnapshotProtocol[], asOf: string, shares: { 
 }
 
 /** The odds model's fitted probability that a protocol records a token. */
-function oddsProb(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }): number {
-  const z = oddsFeatures(p, asOf, shares).reduce((s, v, i) => s + v * w[i]!, 0);
+function oddsProb(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }, spec: OddsSpec = BASE_ODDS): number {
+  const z = oddsFeatures(p, asOf, shares, spec).reduce((s, v, i) => s + v * w[i]!, 0);
   return 1 / (1 + Math.exp(-Math.max(-30, Math.min(30, z))));
 }
 
@@ -686,15 +766,15 @@ function oddsProb(w: number[], p: SnapshotProtocol, asOf: string, shares: { shar
  * bins, and each bin reports its mean fitted probability against the share of
  * its protocols that actually record a token.
  */
-function oddsCalibration(all: SnapshotProtocol[], asOf: string): Array<{ lo: number; hi: number; n: number; pred: number; actual: number }> {
+function oddsCalibration(all: SnapshotProtocol[], asOf: string, spec: OddsSpec = BASE_ODDS): Array<{ lo: number; hi: number; n: number; pred: number; actual: number }> {
   const folds: SnapshotProtocol[][] = [[], [], [], [], []];
   for (const p of all) folds[slugHash(p.slug) % 5]!.push(p);
   const scored: Array<{ prob: number; y: number }> = [];
   for (let i = 0; i < 5; i++) {
     const train = folds.filter((_, j) => j !== i).flat();
     const trainShares = categoryShares(train);
-    const w = fitOdds(train, asOf, trainShares);
-    for (const p of folds[i]!) scored.push({ prob: oddsProb(w, p, asOf, trainShares), y: isPreToken(p) ? 0 : 1 });
+    const w = fitOdds(train, asOf, trainShares, spec);
+    for (const p of folds[i]!) scored.push({ prob: oddsProb(w, p, asOf, trainShares, spec), y: isPreToken(p) ? 0 : 1 });
   }
   scored.sort((a, b) => a.prob - b.prob);
   const bins: Array<{ lo: number; hi: number; n: number; pred: number; actual: number }> = [];
@@ -714,14 +794,77 @@ function oddsCalibration(all: SnapshotProtocol[], asOf: string): Array<{ lo: num
 }
 
 /**
+ * The odds model's held-out AUCs under one feature spec: test A is the median
+ * of five slug-hash folds, the stress test fits the older half of dated
+ * protocols and scores the newer half. combined is their mean, the number an
+ * interaction term must improve by at least 0.005 to be kept.
+ */
+function heldOutOddsAucs(all: SnapshotProtocol[], asOf: string, spec: OddsSpec): { fold: number; temporal: number; combined: number } {
+  const folds: SnapshotProtocol[][] = [[], [], [], [], []];
+  for (const p of all) folds[slugHash(p.slug) % 5]!.push(p);
+  const foldAucs: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const train = folds.filter((_, j) => j !== i).flat();
+    const trainShares = categoryShares(train);
+    foldAucs.push(oddsAuc(fitOdds(train, asOf, trainShares, spec), folds[i]!, asOf, trainShares, spec));
+  }
+  const dated = all.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
+  const half = Math.floor(dated.length / 2);
+  const temporalShares = categoryShares(dated.slice(0, half));
+  const temporal = oddsAuc(fitOdds(dated.slice(0, half), asOf, temporalShares, spec), dated.slice(half), asOf, temporalShares, spec);
+  const fold = median(foldAucs);
+  return { fold, temporal, combined: (fold + temporal) / 2 };
+}
+
+/**
+ * Out-of-fold residuals of the value model on the live peers. The peers are
+ * split into five folds by slug hash; each fold is predicted by the value fit
+ * on the other four, so no peer's own market cap trained its prediction.
+ * The residual is log10(actual) - fitted log10 value: +0.30 means the market
+ * priced the peer about twice the fitted value.
+ */
+function oofResiduals(live: SnapshotProtocol[], asOf: string, terms: TermKey[]): RadarData['value_fit']['residuals'] {
+  const folds: SnapshotProtocol[][] = [[], [], [], [], []];
+  for (const p of live) folds[slugHash(p.slug) % 5]!.push(p);
+  const residuals: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const train = folds.filter((_, j) => j !== i).flat();
+    const fit = fitValue(train, asOf, terms);
+    for (const p of folds[i]!) residuals.push(Math.log10(p.mcap_usd!) - fittedLogValue(fit, p, asOf).logValue);
+  }
+  const width = 0.25;
+  const lo = Math.floor(Math.min(...residuals) / width) * width;
+  const hi = Math.ceil(Math.max(...residuals) / width) * width;
+  const bins: Array<{ lo: number; hi: number; n: number }> = [];
+  for (let b = lo; b < hi; b += width) {
+    bins.push({ lo: round4(b), hi: round4(b + width), n: residuals.filter((r) => r >= b && r < b + width).length });
+  }
+  const share = (cut: number): number => round4(residuals.filter((r) => Math.abs(r) <= cut).length / Math.max(1, residuals.length));
+  return {
+    n: residuals.length,
+    median: round4(median(residuals)),
+    median_abs: round4(median(residuals.map(Math.abs))),
+    within_03: share(0.3),
+    within_05: share(0.5),
+    q10: round4(quantile(residuals, 0.1)),
+    q90: round4(quantile(residuals, 0.9)),
+    bins,
+  };
+}
+
+/**
  * The 12-month launch odds of a pre-token protocol: the fitted age hazard.
  * F is the fitted share of peers that record a token; the hazard is the rate at
  * which peers of this age cross over, so the odds fall as the no-token run lengthens.
  */
-function launchOdds12(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }): number {
-  const f = oddsProb(w, p, asOf, shares);
+function launchOdds12(w: number[], p: SnapshotProtocol, asOf: string, shares: { share: Map<string, number>; global: number }, spec: OddsSpec = BASE_ODDS): number {
+  const f = oddsProb(w, p, asOf, shares, spec);
   const age = ageDays(asOf, p.listed_at) ?? UNKNOWN_AGE_DAYS;
-  const hazardPerDay = (f * (1 - f) * Math.max(0, w[2]!)) / ((age + 30) * Math.LN10);
+  // The age slope of the logit: the log-age weight plus, when the TVL x age
+  // interaction is kept, its weight times this protocol's centred log TVL.
+  const at = spec.interactions.indexOf('tvlAge');
+  const ageSlope = w[2]! + (at >= 0 ? w[5 + at]! * (featuresOf(p, asOf).logTvl - 7.5) : 0);
+  const hazardPerDay = (f * (1 - f) * Math.max(0, ageSlope)) / ((age + 30) * Math.LN10);
   return Math.min(0.85, Math.max(0.01, 1 - Math.exp(-hazardPerDay * 365)));
 }
 
@@ -1057,54 +1200,77 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const intervalLow = quantile(residuals, 0.1);
   const intervalHigh = quantile(residuals, 0.9);
 
-  // Odds model, scored on the same two held-out tests.
+  // Odds model, scored on the same two held-out tests. Interaction terms are
+  // tested one at a time against the base model and kept greedily: a term
+  // joins only if the combined held-out AUC (mean of test A and the stress
+  // split) improves by at least 0.005. Rejected terms stay in the verdict
+  // table with the AUC they scored, so the test is visible either way.
   const shares = categoryShares(snapshot.protocols);
-  const oddsW = fitOdds(snapshot.protocols, asOf, shares);
-  const oddsFolds: SnapshotProtocol[][] = [[], [], [], [], []];
-  for (const p of snapshot.protocols) oddsFolds[slugHash(p.slug) % 5]!.push(p);
-  const foldAucs: number[] = [];
-  for (let i = 0; i < 5; i++) {
-    const train = oddsFolds.filter((_, j) => j !== i).flat();
-    foldAucs.push(oddsAuc(fitOdds(train, asOf, categoryShares(train)), oddsFolds[i]!, asOf, categoryShares(train)));
+  const baseAucs = heldOutOddsAucs(snapshot.protocols, asOf, BASE_ODDS);
+  const interactionTests = ODDS_INTERACTIONS.map((cand) => {
+    const withTerm = heldOutOddsAucs(snapshot.protocols, asOf, { interactions: [cand.term], drop: [] });
+    return { cand, withTerm, delta: withTerm.combined - baseAucs.combined };
+  });
+  const keptInteractions: OddsInteraction[] = [];
+  let currentAucs = baseAucs;
+  for (;;) {
+    let best: { term: OddsInteraction; aucs: { fold: number; temporal: number; combined: number } } | null = null;
+    for (const cand of ODDS_INTERACTIONS) {
+      if (keptInteractions.includes(cand.term)) continue;
+      const aucs = heldOutOddsAucs(snapshot.protocols, asOf, { interactions: [...keptInteractions, cand.term], drop: [] });
+      if (aucs.combined - currentAucs.combined >= 0.005 && (best === null || aucs.combined > best.aucs.combined)) best = { term: cand.term, aucs };
+    }
+    if (best === null) break;
+    keptInteractions.push(best.term);
+    currentAucs = best.aucs;
   }
-  const datedAll = snapshot.protocols.filter((p) => p.listed_at !== null).sort((a, b) => (a.listed_at! < b.listed_at! ? -1 : 1));
-  const halfAll = Math.floor(datedAll.length / 2);
-  const temporalShares = categoryShares(datedAll.slice(0, halfAll));
-  const temporalAuc = oddsAuc(fitOdds(datedAll.slice(0, halfAll), asOf, temporalShares), datedAll.slice(halfAll), asOf, temporalShares);
-  // Odds term verdicts: drop one feature at a time and re-score both held-out tests.
+  const oddsSpec: OddsSpec = { interactions: keptInteractions, drop: [] };
+  const oddsW = fitOdds(snapshot.protocols, asOf, shares, oddsSpec);
+  const foldAucFinal = currentAucs.fold;
+  const temporalAuc = currentAucs.temporal;
+  // Odds term verdicts: drop one feature at a time from the final model and
+  // re-score both held-out tests. Dropping a base term also drops every kept
+  // interaction built from it.
   const oddsTerms = [
-    { term: 'logTvl', label: 'log TVL', index: 1 },
-    { term: 'logAge', label: 'log age (hazard)', index: 2 },
-    { term: 'growth', label: '7-day growth', index: 3 },
-    { term: 'categoryShare', label: 'category live share', index: 4 },
+    { term: 'logTvl', label: 'log TVL' },
+    { term: 'logAge', label: 'log age (hazard)' },
+    { term: 'growth', label: '7-day growth' },
+    { term: 'categoryShare', label: 'category live share' },
   ];
   const oddsVerdicts = oddsTerms.map((t) => {
-    const foldWithout: number[] = [];
-    for (let i = 0; i < 5; i++) {
-      const train = oddsFolds.filter((_, j) => j !== i).flat();
-      const trainShares = categoryShares(train);
-      foldWithout.push(oddsAuc(fitOdds(train, asOf, trainShares, t.index), oddsFolds[i]!, asOf, trainShares, t.index));
-    }
-    const temporalWithout = oddsAuc(fitOdds(datedAll.slice(0, halfAll), asOf, temporalShares, t.index), datedAll.slice(halfAll), asOf, temporalShares, t.index);
-    const foldFull = median(foldAucs);
-    const foldDrop = median(foldWithout);
+    const without = heldOutOddsAucs(snapshot.protocols, asOf, { interactions: keptInteractions, drop: [t.term] });
     return {
       term: t.term,
       label: t.label,
-      kept: (foldDrop + temporalWithout) / 2 < (foldFull + temporalAuc) / 2,
-      fold_auc: round4(foldFull),
-      fold_auc_without: round4(foldDrop),
+      kept: without.combined < currentAucs.combined,
+      fold_auc: round4(foldAucFinal),
+      fold_auc_without: round4(without.fold),
       temporal_auc: round4(temporalAuc),
-      temporal_auc_without: round4(temporalWithout),
+      temporal_auc_without: round4(without.temporal),
     };
   });
+  for (const t of interactionTests) {
+    oddsVerdicts.push({
+      term: t.cand.term,
+      label: `${t.cand.label} (interaction)`,
+      kept: keptInteractions.includes(t.cand.term),
+      fold_auc: round4(t.withTerm.fold),
+      fold_auc_without: round4(baseAucs.fold),
+      temporal_auc: round4(t.withTerm.temporal),
+      temporal_auc_without: round4(baseAucs.temporal),
+    });
+  }
+  const interactionWeight = (term: OddsInteraction): number => {
+    const at = keptInteractions.indexOf(term);
+    return at < 0 ? 0 : round4(oddsW[5 + at]!);
+  };
 
   // Lanes, then the board ranked by EV.
   const boardProtocols = snapshot.protocols.filter((p) => laneOf(p, watchlist) === 'board');
   const scored = boardProtocols.map((p) => {
     const { logValue, shares: termShares } = fittedLogValue(valueFit, p, asOf);
     const fitted = 10 ** logValue;
-    const odds = launchOdds12(oddsW, p, asOf, shares);
+    const odds = launchOdds12(oddsW, p, asOf, shares, oddsSpec);
     const ev = fitted * odds;
     const age = ageDays(asOf, p.listed_at);
     const verdict = farmVerdict(ev, fitted, p, age);
@@ -1232,12 +1398,33 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       interval_high_log: round4(intervalHigh),
       terms: verdicts,
       scatter: live.map((p) => ({ slug: p.slug, actual: p.mcap_usd!, fitted: Math.round(10 ** fittedLogValue(valueFit, p, asOf).logValue) })),
+      residuals: oofResiduals(live, asOf, keptTerms),
     },
     odds_fit: {
-      weights: { intercept: round4(oddsW[0]!), log_tvl: round4(oddsW[1]!), log_age: round4(oddsW[2]!), growth: round4(oddsW[3]!), category_share: round4(oddsW[4]!) },
-      fold_auc: round4(median(foldAucs)),
+      weights: {
+        intercept: round4(oddsW[0]!),
+        log_tvl: round4(oddsW[1]!),
+        log_age: round4(oddsW[2]!),
+        growth: round4(oddsW[3]!),
+        category_share: round4(oddsW[4]!),
+        tvl_age: interactionWeight('tvlAge'),
+        cat_chains: interactionWeight('catChains'),
+        tvl_growth: interactionWeight('tvlGrowth'),
+      },
+      interactions: {
+        base_combined_auc: round4(baseAucs.combined),
+        final_combined_auc: round4(currentAucs.combined),
+        kept: keptInteractions.map((t) => ODDS_INTERACTIONS.find((c) => c.term === t)!.label),
+        tested: interactionTests.map((t) => ({
+          term: t.cand.term,
+          label: t.cand.label,
+          kept: keptInteractions.includes(t.cand.term),
+          delta_combined: round4(t.delta),
+        })),
+      },
+      fold_auc: round4(foldAucFinal),
       temporal_auc: round4(temporalAuc),
-      calibration: oddsCalibration(snapshot.protocols, asOf),
+      calibration: oddsCalibration(snapshot.protocols, asOf, oddsSpec),
       terms: oddsVerdicts,
     },
     farm_assumptions: { community_share: COMMUNITY_SHARE, farmer_tvl_share: FARMER_TVL_SHARE, capital_cost_rate: CAPITAL_COST_RATE, plan_hours: PLAN_HOURS },
