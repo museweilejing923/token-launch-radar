@@ -1,4 +1,4 @@
-// Token Launch Radar dashboard (model radar-4): renders window.RADAR with no network.
+// Token Launch Radar dashboard (model radar-5): renders window.RADAR with no network.
 //
 // Methodology, in one place. main.ts fits two models on the sealed snapshot at run
 // time and writes every number this page shows into data.js:
@@ -19,12 +19,12 @@
 //     at its capital tier: payout = EV x capital/TVL (a 10% community allocation
 //     shared by farmers holding ~10% of TVL), minus gas and 5%/yr capital cost,
 //     over 3 hours.
-// Held-out evidence on the model view: term verdicts, fitted-vs-actual scatter,
-// out-of-fold residuals (each live peer predicted by a fit that never saw it),
-// odds calibration (8 out-of-fold bins), and a sensitivity table. The
-// sensitivity table, lane/verdict summary, top-10 Farm-now portfolio, EV
-// decomposition and integrity strip are all recomputed here from the same rows
-// the board renders, so every total can be checked against its rows.
+// Held-out evidence on the model view: term verdicts (every candidate term's
+// held-out numbers, kept or rejected), the fitted-vs-actual scatter over the
+// 128 live peers, and odds calibration (8 out-of-fold bins). The one-line
+// top-10 Farm-now portfolio summary, EV decomposition and integrity strip are
+// all recomputed here from the same rows the board renders, so every total can
+// be checked against its rows.
 // Hash routes drive the screenshots: #detail=<slug>, #tab=board|lanes|model|live,
 // #filter=verdict:<text>, #filter=cat:<name>, #filter=odds:<pct>, #zoom=<pct>.
 
@@ -119,42 +119,15 @@ function renderBoard() {
   </tr>`).join('') || '<tr><td colspan="10"><div class="empty">No protocols match these filters.</div></td></tr>';
 }
 
-/** Cover summary: the three lanes and the verdict distribution, counted from the rows. */
-function renderBoardSummary() {
-  const n = (v) => D.rows.filter((r) => r.verdict === v).length;
-  const farm = n('Farm now'), cheap = n('Farm — cheap option'), skip = n('Skip — EV below cost');
-  const pctOf = (c) => (D.rows.length ? ((c / D.rows.length) * 100).toFixed(0) : '0');
-  $('board-summary').innerHTML = `
-    <div class="lane-strip">
-      <div class="lane-cell"><b>${D.board_size} ranked</b><span>farmable pre-token by EV · ${D.watchlist_covered}/${D.watchlist_size} watchlist + ${D.early_size} early</span></div>
-      <div class="lane-cell"><b>${D.aside_size} set aside</b><span>wrapped / staked / versioned, bridges, exchanges — token belongs to a traded parent</span></div>
-      <div class="lane-cell"><b>${D.trades_size} already trade</b><span>shown at market value, never ranked · ${D.live_peers} peers fit the value model</span></div>
-      <div class="lane-cell verdicts"><b>Verdicts</b><span class="vbar"><i class="vf" style="width:${pctOf(farm)}%"></i><i class="vo" style="width:${pctOf(cheap)}%"></i><i class="vs" style="width:${pctOf(skip)}%"></i></span><span>Farm now ${farm} · cheap option ${cheap} · Skip ${skip}</span></div>
-    </div>`;
-}
-
-/** Top-10 Farm-now portfolio by net $/hour, totalled from the board rows. */
-function renderPortfolio() {
+/** One-line top-10 Farm-now portfolio summary, totalled from the board rows. */
+function renderPortfolioLine() {
   const top = D.rows.filter((r) => r.verdict === 'Farm now').sort((a, b) => b.net_per_hour_usd - a.net_per_hour_usd).slice(0, 10);
   const sum = (f) => top.reduce((s, r) => s + f(r), 0);
   const capital = sum((r) => r.plan_capital_usd);
   const hours = sum((r) => r.plan_hours);
-  const evPay = sum((r) => r.ev_payout_usd);
+  const net = sum((r) => r.ev_payout_usd) - sum((r) => r.plan_cost_usd);
   const condPay = sum((r) => r.conditional_payout_usd);
-  const cost = sum((r) => r.plan_cost_usd);
-  const net = evPay - cost;
-  const cats = new Set(top.map((r) => r.category || '—')).size;
-  const chains = new Set(top.flatMap((r) => r.chains || [])).size;
-  $('portfolio').innerHTML = `
-    <div class="portfolio-head">
-      <h2>Farm portfolio — top ${top.length} “Farm now” by net $/hour</h2>
-      <p class="portfolio-totals">Capital <b>$${capital.toLocaleString('en-US')}</b> · work <b>${hours}h</b> · expected payout <b>$${evPay.toFixed(2)}</b> · cost <b>$${cost.toFixed(2)}</b> · expected net <b>$${net.toFixed(2)}</b> (<b>$${(net / Math.max(1, hours)).toFixed(2)}/hour</b>) · if all launch at fitted value <b>$${condPay.toFixed(2)}</b> · ${cats} categories, ${chains} chains</p>
-    </div>
-    <div class="table-wrap portfolio-table"><table>
-      <thead><tr><th>#</th><th>Protocol</th><th class="num">EV rank</th><th class="num">Capital</th><th class="num">EV payout</th><th class="num">Cost</th><th class="num">Net</th><th class="num">Net $/hour</th></tr></thead>
-      <tbody>${top.map((r, i) => `<tr data-slug="${esc(r.slug)}"><td class="rank">${i + 1}</td><td><span class="name">${esc(r.name)}</span> <span class="slug">${esc(r.category || '—')}</span></td><td class="num">${r.rank}</td><td class="num">$${r.plan_capital_usd}</td><td class="num">$${r.ev_payout_usd.toFixed(2)}</td><td class="num">$${r.plan_cost_usd.toFixed(2)}</td><td class="num">$${(r.ev_payout_usd - r.plan_cost_usd).toFixed(2)}</td><td class="num"><b>$${r.net_per_hour_usd.toFixed(2)}</b></td></tr>`).join('')}</tbody>
-    </table></div>
-    <p class="sub portfolio-note">Each plan priced at its capital tier (gas + 5%/yr over its holding window); open any row for its dated 10-step plan. Most plans pay nothing if the token never launches — the portfolio spreads ${top.length} plans instead of betting on one.</p>`;
+  $('portfolio-line').innerHTML = `Top-${top.length} “Farm now” portfolio: capital <b>$${capital.toLocaleString('en-US')}</b> · work <b>${hours}h</b> · expected net <b>$${net.toFixed(2)}</b> (<b>$${(net / Math.max(1, hours)).toFixed(2)}/hour</b>) · <b>$${condPay.toFixed(2)}</b> if all launch at fitted value — open any row for its dated 10-step plan.`;
 }
 
 function renderLanes() {
@@ -248,40 +221,6 @@ function drawCatChart() {
   }).join('');
 }
 
-/** Out-of-fold residuals: 0.25-log10 histogram with the zero line and the x2 band shaded. */
-function drawResiduals() {
-  const R = D.value_fit.residuals;
-  const W = 520, H = 240, pad = 40;
-  const lo = R.bins[0].lo, hi = R.bins[R.bins.length - 1].hi;
-  const maxN = Math.max(1, ...R.bins.map((b) => b.n));
-  const x = (v) => pad + ((v - lo) / (hi - lo)) * (W - pad - 10);
-  const y = (n) => H - pad - (n / maxN) * (H - pad - 16);
-  const bw = (W - pad - 10) / R.bins.length;
-  const band = `<rect x="${x(-0.3).toFixed(1)}" y="${y(maxN).toFixed(1)}" width="${(x(0.3) - x(-0.3)).toFixed(1)}" height="${(y(0) - y(maxN)).toFixed(1)}" class="band"/>`;
-  const bars = R.bins.map((b) => `<rect x="${(x(b.lo) + 1).toFixed(1)}" y="${y(b.n).toFixed(1)}" width="${Math.max(1, bw - 2).toFixed(1)}" height="${(y(0) - y(b.n)).toFixed(1)}" class="bar-pred"><title>${b.lo.toFixed(2)} to ${b.hi.toFixed(2)} log₁₀: ${b.n} peers</title></rect>`).join('');
-  const zero = `<line x1="${x(0).toFixed(1)}" y1="${y(0)}" x2="${x(0).toFixed(1)}" y2="${y(maxN)}" class="diag"/>`;
-  const mult = { '-2': '0.01', '-1': '0.1', 0: '1', 1: '10', 2: '100' };
-  const ticks = [-2, -1, 0, 1, 2].filter((t) => t >= lo && t <= hi).map((t) => `<text x="${x(t).toFixed(1)}" y="${H - pad + 15}" class="axis">${t > 0 ? '+' : ''}${t} (×${mult[t]})</text>`).join('');
-  $('residuals').innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="scatter" role="img" aria-label="Out-of-fold residual histogram">${band}${bars}${zero}${ticks}<text x="${pad - 6}" y="${y(maxN) + 3}" class="axis end">${maxN}</text><text x="${W / 2}" y="${H - 4}" class="axis mid">log₁₀(actual ÷ fitted), out-of-fold — right of zero: market priced above the fit</text></svg>`;
-  $('residuals-note').textContent = `Each of the ${R.n} live peers was priced by the 5-fold fit that never trained on it. Median residual ${R.median >= 0 ? '+' : ''}${R.median.toFixed(3)} log₁₀ (near-unbiased), median miss ${R.median_abs.toFixed(3)} (about ×${(10 ** R.median_abs).toFixed(1)}). Shaded band: within ×2 of the market price — ${(R.within_03 * 100).toFixed(0)}% of peers; within ×3.2: ${(R.within_05 * 100).toFixed(0)}%. The 80% out-of-fold spread runs ×${(10 ** R.q10).toFixed(2)} to ×${(10 ** R.q90).toFixed(1)}, which is why every EV carries an interval instead of a point promise.`;
-}
-
-/** Sensitivity: fitted-only top 5 vs EV top 5, recomputed from the rows. */
-function renderSensitivity() {
-  const byFitted = [...D.rows].sort((a, b) => b.fitted_value_usd - a.fitted_value_usd).slice(0, 5);
-  const byEv = D.rows.slice(0, 5);
-  const fittedRank = new Map([...D.rows].sort((a, b) => b.fitted_value_usd - a.fitted_value_usd).map((r, i) => [r.slug, i + 1]));
-  const overlap = byEv.filter((r) => byFitted.some((f) => f.slug === r.slug)).length;
-  const meanOdds = (list) => list.reduce((s, r) => s + r.odds_12m, 0) / list.length;
-  const cell = (r, other) => `<tr data-slug="${esc(r.slug)}"><td><span class="name">${esc(r.name)}</span></td><td class="num">${money(r.fitted_value_usd)}</td><td class="num">${(r.odds_12m * 100).toFixed(1)}%</td><td class="num"><b>${money(r.ev_usd)}</b></td><td class="num">${other(r)}</td></tr>`;
-  $('sensitivity').innerHTML = `
-    <table class="mini terms"><thead><tr><th>Fitted-only top 5</th><th class="num">Fitted</th><th class="num">Odds</th><th class="num">EV</th><th class="num">EV rank</th></tr></thead>
-    <tbody>${byFitted.map((r) => cell(r, (x) => '#' + x.rank)).join('')}</tbody></table>
-    <table class="mini terms sens-ev"><thead><tr><th>EV top 5 (the board)</th><th class="num">Fitted</th><th class="num">Odds</th><th class="num">EV</th><th class="num">Fitted rank</th></tr></thead>
-    <tbody>${byEv.map((r) => cell(r, (x) => '#' + fittedRank.get(x.slug))).join('')}</tbody></table>`;
-  $('sensitivity-note').textContent = `Only ${overlap} of 5 protocols appear on both lists. The fitted-only top 5 average ${(meanOdds(byFitted) * 100).toFixed(1)}% launch odds — the biggest fitted values belong to long-running protocols the peer record says rarely launch — while the EV top 5 average ${(meanOdds(byEv) * 100).toFixed(1)}%. Ranking by fitted value alone would farm size; multiplying by tested odds is what moves the board.`;
-}
-
 function renderModel() {
   const b = D.value_fit.beta;
   const ix = D.odds_fit.interactions;
@@ -292,9 +231,7 @@ function renderModel() {
   $('interaction-note').textContent = ixText;
   renderTermVerdicts();
   drawScatter();
-  drawResiduals();
   drawCalibration();
-  renderSensitivity();
   drawCatChart();
   const a = D.farm_assumptions;
   $('farm-math').textContent = `Farm arithmetic: payout = EV × capital/TVL (a ${Math.round(a.community_share * 100)}% community allocation shared by farmers holding ~${Math.round(a.farmer_tvl_share * 100)}% of TVL), minus gas and capital at ${Math.round(a.capital_cost_rate * 100)}%/yr over the holding window, over ${a.plan_hours} hours. “Farm now” nets at least $1/hour; “cheap option” loses under $2/hour in expectation but pays many times its cost if the token launches; “skip” loses more.`;
@@ -445,8 +382,7 @@ function init() {
     <div class="kpi"><div class="k">Top EV</div><div class="v">${esc(D.rows[0].name)}</div><div class="s">${money(D.rows[0].ev_usd)} · odds ${(D.rows[0].odds_12m * 100).toFixed(0)}%</div></div>`;
   renderValidation();
   renderIntegrity();
-  renderBoardSummary();
-  renderPortfolio();
+  renderPortfolioLine();
   $('foot').innerHTML = `Data: sealed DefiLlama snapshot, ${esc(D.as_of)} — ${esc(D.source)}. The snapshot carries no ranking, no implied value and no farm plan; deriving them is this radar's work. “Pre-token” means the snapshot's record carries no market cap, no CoinGecko id and no symbol — not proof the protocol has no token. Fitted values, odds and EVs are this entry's own estimates, never a prediction of whether or when a token launches.`;
   fillSelects();
   $('q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });
@@ -461,12 +397,6 @@ function init() {
     const tr = e.target.closest('tr[data-slug]');
     if (tr) openDetail(tr.dataset.slug);
   });
-  for (const id of ['portfolio', 'sensitivity']) {
-    $(id).addEventListener('click', (e) => {
-      const tr = e.target.closest('tr[data-slug]');
-      if (tr) openDetail(tr.dataset.slug);
-    });
-  }
   window.addEventListener('hashchange', applyHash);
   applyHash();
 }

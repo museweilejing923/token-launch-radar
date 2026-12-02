@@ -1,18 +1,14 @@
-// Token Radar, model radar-4: which pre-token protocol is worth farming next, and
+// Token Radar, model radar-5: which pre-token protocol is worth farming next, and
 // what is the farm worth per hour? Every number is fitted from the sealed snapshot's
 // own 758 protocols at run time; nothing is hand-set and no name is special-cased.
 //
-// radar-4 adds three pieces of held-out evidence on top of radar-3.1: (a) the value
-// model's out-of-fold residuals on the 128 live peers (each peer predicted by the
-// 5-fold model that never trained on it), charted as a histogram with the share of
-// peers priced within x2 and x3.2; (b) interaction terms in the odds model
-// (log TVL x log age, category share x log chains, log TVL x growth), tested one
-// at a time against the base odds model on the same held-out protocol and kept
-// only if the combined held-out AUC improves by at least 0.005; (c) dashboard
-// panels that recompute their numbers from the board rows in the browser (the
-// fitted-only vs EV top-5 sensitivity table, the top-10 farm portfolio, and each
-// detail view's fitted x odds = EV decomposition), so a reader can check them
-// against the rows beside them.
+// radar-5 keeps radar-4's model (tested odds interaction terms, out-of-fold
+// residual intervals) and rebuilds the presentation around the three pieces of
+// held-out evidence a reader needs first: the term verdicts, the fitted-vs-actual
+// scatter over the 128 live peers, and the odds calibration. The board leads,
+// in large type; the top-10 Farm-now portfolio is a one-line summary recomputed
+// from the board rows in the browser, and each detail view decomposes its EV
+// (fitted x odds) beside the same rows, so every total can be checked.
 //
 // The model has three fitted parts, each tested on data it did not see:
 //
@@ -81,7 +77,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-4';
+export const MODEL_VERSION = 'radar-5';
 
 /** The lane a protocol sits in: ranked board, set aside, or already trades. */
 export type Lane = 'board' | 'aside' | 'trades';
