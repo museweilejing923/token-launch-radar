@@ -1,4 +1,4 @@
-// Token Launch Radar dashboard (model radar-5): renders window.RADAR with no network.
+// Token Launch Radar dashboard (model radar-6): renders window.RADAR with no network.
 //
 // Methodology, in one place. main.ts fits two models on the sealed snapshot at run
 // time and writes every number this page shows into data.js:
@@ -119,6 +119,12 @@ function renderBoard() {
   </tr>`).join('') || '<tr><td colspan="10"><div class="empty">No protocols match these filters.</div></td></tr>';
 }
 
+/** One-line accounting of all 758 protocols and the verdict distribution, counted from the rows. */
+function renderAccountLine() {
+  const n = (v) => D.rows.filter((r) => r.verdict === v).length;
+  $('account-line').innerHTML = `All <b>${D.total_protocols}</b> protocols accounted for: <b>${D.board_size}</b> ranked farmable (${D.watchlist_covered}/${D.watchlist_size} watchlist + ${D.early_size} early) · <b>${D.aside_size}</b> set aside (token belongs to a traded parent) · <b>${D.trades_size}</b> already trade · verdicts: Farm now <b>${n('Farm now')}</b> · cheap option <b>${n('Farm — cheap option')}</b> · Skip <b>${n('Skip — EV below cost')}</b>`;
+}
+
 /** One-line top-10 Farm-now portfolio summary, totalled from the board rows. */
 function renderPortfolioLine() {
   const top = D.rows.filter((r) => r.verdict === 'Farm now').sort((a, b) => b.net_per_hour_usd - a.net_per_hour_usd).slice(0, 10);
@@ -184,7 +190,7 @@ function drawScatter() {
   }
   const band = `<polygon points="${x(10 ** lo)},${y(10 ** lo * bandHi)} ${x(10 ** hi)},${y(10 ** hi * bandHi)} ${x(10 ** hi)},${y(10 ** hi * bandLo)} ${x(10 ** lo)},${y(10 ** lo * bandLo)}" class="band"/>`;
   const dots = pts.map((p) => `<circle cx="${x(p.actual).toFixed(1)}" cy="${y(p.fitted).toFixed(1)}" r="3" class="dot"><title>${esc(p.slug)}: actual ${money(p.actual)}, fitted ${money(p.fitted)}</title></circle>`).join('');
-  $('scatter').innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="scatter" role="img" aria-label="Fitted versus actual market cap">${grid}${band}<line x1="${x(10 ** lo)}" y1="${y(10 ** lo)}" x2="${x(10 ** hi)}" y2="${y(10 ** hi)}" class="diag"/>${dots}<text x="${W / 2}" y="${H - 6}" class="axis mid">actual market cap</text><text x="12" y="${H / 2}" class="axis mid" transform="rotate(-90 12 ${H / 2})">fitted value</text></svg>`;
+  $('scatter').innerHTML = `<svg viewBox="0 0 ${W} ${H}" class="scatter" role="img" aria-label="Fitted versus actual market cap">${grid}${band}<line x1="${x(10 ** lo)}" y1="${y(10 ** lo)}" x2="${x(10 ** hi)}" y2="${y(10 ** hi)}" class="diag"/>${dots}<text x="${pad + 8}" y="26" class="chart-note">held-out median miss ×${(10 ** D.value_fit.fold_median_log_error).toFixed(1)} · test A ${D.value_fit.fold_median_log_error.toFixed(3)} log₁₀</text><text x="${W / 2}" y="${H - 6}" class="axis mid">actual market cap</text><text x="12" y="${H / 2}" class="axis mid" transform="rotate(-90 12 ${H / 2})">fitted value</text></svg>`;
   $('scatter-note').textContent = `Each dot is a live peer the model was fitted on; the band is the 80% residual interval (×${bandLo.toFixed(2)} to ×${bandHi.toFixed(2)}). Held-out median error: test A ${D.value_fit.fold_median_log_error.toFixed(3)} log₁₀ (about ×${(10 ** D.value_fit.fold_median_log_error).toFixed(1)}), stress split ${D.value_fit.temporal_median_log_error.toFixed(3)}.`;
 }
 
@@ -227,7 +233,11 @@ function renderModel() {
   const ixText = ix.kept.length
     ? `Interaction terms tested against the base odds model: ${ix.tested.map((t) => `${esc(t.label)} ${t.delta_combined >= 0 ? '+' : ''}${t.delta_combined.toFixed(4)}${t.kept ? ' (kept)' : ' (rejected)'}`).join('; ')}. Combined held-out AUC ${ix.base_combined_auc.toFixed(3)} → ${ix.final_combined_auc.toFixed(3)}; a term needed +0.005 to join.`
     : `Interaction terms tested and rejected: ${ix.tested.map((t) => `${esc(t.label)} ${t.delta_combined >= 0 ? '+' : ''}${t.delta_combined.toFixed(4)}`).join('; ')} — none reached the +0.005 combined-AUC bar, so the base odds model stands (combined AUC ${ix.final_combined_auc.toFixed(3)}).`;
-  $('model-summary').innerHTML = `Fitted on ${D.live_peers} live peers: log<sub>10</sub>(value) = ${b.intercept.toFixed(2)} + ${b.log_tvl.toFixed(2)}·log<sub>10</sub>(TVL) + category effect. A 10× larger TVL prices about ${(10 ** b.log_tvl).toFixed(1)}× the launch value — large protocols trade at lower mcap/TVL, and the fit says so. Age and 7-day growth were tested as value terms and rejected on held-out data; they enter through the odds, whose fitted weights are TVL ${D.odds_fit.weights.log_tvl.toFixed(2)}, age ${D.odds_fit.weights.log_age.toFixed(2)}, growth ${D.odds_fit.weights.growth.toFixed(2)}, category live share ${D.odds_fit.weights.category_share.toFixed(2)}${ix.tested.filter((t) => t.kept).map((t) => `, ${esc(t.label)} ${(D.odds_fit.weights[{ tvlAge: 'tvl_age', catChains: 'cat_chains', tvlGrowth: 'tvl_growth' }[t.term]] || 0).toFixed(2)}`).join('')} (AUC ${D.odds_fit.fold_auc.toFixed(2)} held-out, ${D.odds_fit.temporal_auc.toFixed(2)} on the older→newer split).`;
+  const keptIx = ix.tested.filter((t) => t.kept).map((t) => `, ${esc(t.label)} ${(D.odds_fit.weights[{ tvlAge: 'tvl_age', catChains: 'cat_chains', tvlGrowth: 'tvl_growth' }[t.term]] || 0).toFixed(2)}`).join('');
+  $('model-summary').innerHTML = `
+    <div class="mstat"><div class="k">Value fit · ${D.live_peers} live peers</div><div class="v">log₁₀(value) = ${b.intercept.toFixed(2)} + ${b.log_tvl.toFixed(2)}·log₁₀(TVL) + category effect</div><div class="s">10× the TVL prices about ${(10 ** b.log_tvl).toFixed(1)}× the launch value — large protocols trade at lower mcap/TVL, and the fit says so. Age and growth were tested as value terms and rejected; they enter through the odds.</div></div>
+    <div class="mstat"><div class="k">Held-out error</div><div class="v">median ${D.value_fit.fold_median_log_error.toFixed(3)} log₁₀ (×${(10 ** D.value_fit.fold_median_log_error).toFixed(1)})</div><div class="s">Test A repeated 5-fold; older→newer stress split ${D.value_fit.temporal_median_log_error.toFixed(3)}. The 80% EV interval comes from the out-of-fold residual spread.</div></div>
+    <div class="mstat"><div class="k">Launch odds</div><div class="v">AUC ${D.odds_fit.fold_auc.toFixed(2)} held-out · ${D.odds_fit.temporal_auc.toFixed(2)} older→newer</div><div class="s">Weights: TVL ${D.odds_fit.weights.log_tvl.toFixed(2)}, age ${D.odds_fit.weights.log_age.toFixed(2)}, growth ${D.odds_fit.weights.growth.toFixed(2)}, category live share ${D.odds_fit.weights.category_share.toFixed(2)}${keptIx}. A pre-token protocol's 12-month odds are its fitted age hazard.</div></div>`;
   $('interaction-note').textContent = ixText;
   renderTermVerdicts();
   drawScatter();
@@ -383,6 +393,7 @@ function init() {
   renderValidation();
   renderIntegrity();
   renderPortfolioLine();
+  renderAccountLine();
   $('foot').innerHTML = `Data: sealed DefiLlama snapshot, ${esc(D.as_of)} — ${esc(D.source)}. The snapshot carries no ranking, no implied value and no farm plan; deriving them is this radar's work. “Pre-token” means the snapshot's record carries no market cap, no CoinGecko id and no symbol — not proof the protocol has no token. Fitted values, odds and EVs are this entry's own estimates, never a prediction of whether or when a token launches.`;
   fillSelects();
   $('q').addEventListener('input', (e) => { state.q = e.target.value; renderBoard(); });

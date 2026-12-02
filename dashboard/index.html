@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  METHOD (model radar-5) — every number on this page is fitted at run time from the
+  METHOD (model radar-6) — every number on this page is fitted at run time from the
   sealed snapshot's own 758 protocols; no name is special-cased and nothing is
   hand-set. EV = fitted launch value x 12-month launch odds; the board ranks by EV.
   1. Fitted value: Huber-robust log10(mcap) ~ log10(TVL) + shrunk category effect,
@@ -101,6 +101,7 @@
   </div>
   <p class="count" id="count"></p>
   <p class="portfolio-line" id="portfolio-line"></p>
+  <p class="account-line" id="account-line"></p>
   <div class="table-wrap">
     <table id="board">
       <thead>
@@ -132,7 +133,7 @@
     <div class="card wide">
       <h2>How the numbers are made</h2>
       <p class="formula">EV = fitted launch value × 12-month launch odds &nbsp;·&nbsp; fitted value = 10^(a + b·log<sub>10</sub>TVL + category effect)</p>
-      <p id="model-summary"></p>
+      <div id="model-summary" class="model-stats"></div>
     </div>
     <div class="card">
       <h2>Fitted vs actual — the 128 live peers</h2>

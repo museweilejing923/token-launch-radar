@@ -1,4 +1,4 @@
-// Token Radar, model radar-5 (Node 22, standard library only).
+// Token Radar, model radar-6 (Node 22, standard library only).
 //
 // The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>),
 // fits the value and odds models in lib/radar.ts on the snapshot's own protocols,

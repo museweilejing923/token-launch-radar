@@ -1,12 +1,13 @@
-// Token Radar, model radar-5: which pre-token protocol is worth farming next, and
+// Token Radar, model radar-6: which pre-token protocol is worth farming next, and
 // what is the farm worth per hour? Every number is fitted from the sealed snapshot's
 // own 758 protocols at run time; nothing is hand-set and no name is special-cased.
 //
-// radar-5 keeps radar-4's model (tested odds interaction terms, out-of-fold
-// residual intervals) and rebuilds the presentation around the three pieces of
-// held-out evidence a reader needs first: the term verdicts, the fitted-vs-actual
-// scatter over the 128 live peers, and the odds calibration. The board leads,
-// in large type; the top-10 Farm-now portfolio is a one-line summary recomputed
+// radar-6 keeps radar-5's model (tested odds interaction terms, out-of-fold
+// residual intervals) and sharpens the first read: the cover accounts for all
+// 758 protocols in one line under the board, the model summary leads with three
+// large held-out numbers (the fit, its held-out error, the odds AUC), and the
+// scatter carries its median miss on the chart itself. The board leads, in
+// large type; the top-10 Farm-now portfolio is a one-line summary recomputed
 // from the board rows in the browser, and each detail view decomposes its EV
 // (fitted x odds) beside the same rows, so every total can be checked.
 //
@@ -77,7 +78,7 @@ export interface Snapshot {
   watchlist: string[];
 }
 
-export const MODEL_VERSION = 'radar-5';
+export const MODEL_VERSION = 'radar-6';
 
 /** The lane a protocol sits in: ranked board, set aside, or already trades. */
 export type Lane = 'board' | 'aside' | 'trades';
